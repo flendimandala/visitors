@@ -20,7 +20,6 @@ class VisitorController extends Controller
      */
     public function index(): View
     {
-        // Mengambil tamu yang check_in hari ini dan belum check_out
         $activeVisits = Visit::with('visitor')
             ->whereNull('check_out')
             ->whereDate('check_in', Carbon::today())
@@ -35,18 +34,13 @@ class VisitorController extends Controller
      */
     public function processOcr(Request $request): View|RedirectResponse
     {
-        // Validasi file
         $request->validate([
             'ktp_image' => 'required|image|mimes:jpeg,png,jpg|max:2048'
         ]);
 
         try {
-            // 1. Simpan Gambar KTP ke folder storage/app/public/ktp_images
             $path = $request->file('ktp_image')->store('ktp_images', 'public');
 
-            /** * 2. LOGIKA OCR (Simulasi)
-             * Data ini nantinya diisi oleh hasil ekstraksi API OCR.
-             */
             $ocrData = [
                 'nik'            => '3201010101010001',
                 'nama'           => 'BUDI SANTOSO',
@@ -62,7 +56,6 @@ class VisitorController extends Controller
                 'foto_ktp'       => $path
             ];
 
-            // 3. Cek apakah NIK sudah pernah terdaftar
             $visitor = Visitor::find($ocrData['nik']);
 
             return view('visit-form', compact('ocrData', 'visitor'));
@@ -76,19 +69,25 @@ class VisitorController extends Controller
      */
     public function store(Request $request): RedirectResponse
     {
-        // 1. Validasi Input
+        // 1. Validasi Input Ketat
         $request->validate([
-            'nik' => 'required|string|size:16',
-            'nama' => 'required|string',
-            'instansi' => 'required|string',
-            'tujuan' => 'required|string',
+            'nik' => 'required|numeric|digits:16', // Wajib angka & tepat 16 digit
+            'nama' => 'required|string|max:255',
+            'instansi' => 'required|string|min:3',
+            'tujuan' => 'required|string|min:5',
+            'foto_ktp' => 'required|string',
+        ], [
+            'nik.digits' => 'NIK harus berjumlah tepat 16 digit.',
+            'nik.numeric' => 'NIK hanya boleh berisi angka.',
+            'instansi.required' => 'Asal instansi wajib diisi.',
+            'tujuan.required' => 'Tujuan kunjungan minimal 5 karakter.',
         ]);
 
-        // 2. Simpan atau Update Data Pengunjung (Tabel visitors)
+        // 2. Simpan atau Update Data Pengunjung
         $visitor = Visitor::updateOrCreate(
             ['nik' => $request->nik],
             [
-                'nama' => $request->nama,
+                'nama' => strtoupper($request->nama), // Paksa uppercase di backend
                 'ttl' => $request->ttl,
                 'jenis_kelamin' => $request->jenis_kelamin,
                 'alamat' => $request->alamat,
@@ -102,13 +101,13 @@ class VisitorController extends Controller
             ]
         );
 
-        // 3. Simpan Log Kunjungan (Tabel visits)
+        // 3. Simpan Log Kunjungan
         Visit::create([
             'visitor_nik' => $visitor->nik,
             'instansi' => $request->instansi,
             'tujuan' => $request->tujuan,
-            'check_in' => now(), // Mencatat jam masuk sekarang
-            'user_id' => auth()->id(), // Security yang bertugas
+            'check_in' => now(),
+            'user_id' => auth()->id(),
         ]);
 
         return redirect()->route('scan.index')->with('success', 'Tamu ' . $visitor->nama . ' berhasil didaftarkan!');
@@ -121,7 +120,7 @@ class VisitorController extends Controller
             'check_out' => Carbon::now()
         ]);
 
-        return redirect()->route('scan.index')->with('success', 'Tamu berhasil Check-Out.');
+        return redirect()->route('dashboard')->with('success', 'Tamu berhasil Check-Out.');
     }
 
     public function export()
@@ -163,11 +162,30 @@ class VisitorController extends Controller
     public function exportPdf()
     {
         $visits = Visit::with('visitor')->orderBy('check_in', 'desc')->get();
-
         $pdf = Pdf::loadView('visits-pdf', compact('visits'));
-
-        // Ganti ->download() menjadi ->stream()
-        // 'browser' di sini adalah nama file default jika user klik icon save di previewer
         return $pdf->stream('Laporan_Tamu_PTBA.pdf');
+    }
+
+    public function history(Request $request): View
+    {
+        $query = Visit::with('visitor');
+
+        // Filter berdasarkan Nama/NIK (via relasi visitor) atau Instansi
+        if ($request->has('search')) {
+            $search = $request->get('search');
+            $query->whereHas('visitor', function ($q) use ($search) {
+                $q->where('nama', 'like', "%{$search}%")
+                    ->orWhere('nik', 'like', "%{$search}%");
+            })->orWhere('instansi', 'like', "%{$search}%");
+        }
+
+        // Filter berdasarkan Rentang Tanggal
+        if ($request->filled('start_date') && $request->filled('end_date')) {
+            $query->whereBetween('check_in', [$request->start_date . ' 00:00:00', $request->end_date . ' 23:59:59']);
+        }
+
+        $visits = $query->orderBy('check_in', 'desc')->paginate(15);
+
+        return view('history', compact('visits'));
     }
 }
